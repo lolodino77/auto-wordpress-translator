@@ -240,3 +240,6 @@ chatgpt_session.json
 
 # Environnement local d essai de la version Streamlit Cloud (streamlit_cloud/README.md)
 .venv-cloud/
+
+# Donnees de session de la version Streamlit Cloud (articles et resultats de chaque utilisateur)
+.streamlit/session-data/

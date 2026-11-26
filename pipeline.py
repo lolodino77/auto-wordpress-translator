@@ -83,6 +83,7 @@ def translate_article(art: Article, cfg: dict, browser, categories: list[str] | 
     errors = []
     accepted = None
     log = getattr(browser, "log", lambda msg: None)  # « Journal détaillé » de la page Traduction (absent hors interface)
+    getattr(browser, "expect_words", lambda words: None)(len(art.text.split()))  # taille attendue : % de la réponse (llm_api)
     log(f"Source : « {art.title} », {len(art.text.split())} mots, {expected} appel(s) de note ; moteurs : {cfg['llm']['engines']}.")
     for engine in cfg["llm"]["engines"]:
         for attempt in range(1, MAX_ATTEMPTS + 1):

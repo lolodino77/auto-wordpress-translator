@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import hmac
 import json
 import os
@@ -49,6 +50,12 @@ STEP_LABEL = {
     "publish": "Création du brouillon",
     "done": "Terminé",
 }
+STATUS_LABEL = {"waiting": "En attente", "running": "En cours", "done": "Terminé", "error": "Erreur", "skipped": "Ignoré"}
+# Part de la barre d'un article atteinte au début de chaque étape ; la traduction occupe de 6 % à 90 % (selon la quantité
+# de texte déjà reçue du LLM), puis viennent la création du brouillon (93 %) et la fin (100 %).
+STEP_START = {"load": 0.02, "translate": 0.06, "publish": 0.93, "done": 1.0}
+TRANSLATE_SPAN = 0.84
+RUN_REFRESH_S = 2  # la page Traduction se met à jour toute seule à cet intervalle tant qu'une traduction est en cours
 
 st.set_page_config(page_title="Traducteur d'articles", page_icon="📝", layout="wide")
 
@@ -289,7 +296,15 @@ def sync_state(cfg: dict, wait: bool = True, max_age: float = 0) -> None:
         finally:
             lock.release()
 
-    threading.Thread(target=background, daemon=True, name="streamlit-sync").start()
+    spawn(cfg, background, name="streamlit-sync")
+
+
+def spawn(cfg: dict, target: Callable, *args, name: str) -> None:
+    """Lance une tâche d'arrière-plan avec les identifiants WordPress de CETTE session. Un thread démarre avec un contexte
+    vide : sans cette copie, il ne verrait pas le compte de l'utilisateur (création des brouillons et catégories refusées)."""
+    apply_wp_connection(cfg)  # d'abord : un bouton s'exécute avant le corps du script, donc avant la 1re application
+    ctx = contextvars.copy_context()
+    threading.Thread(target=ctx.run, args=(target, *args), daemon=True, name=name).start()
 
 
 @dataclass
@@ -304,8 +319,23 @@ class RunItem:
     error: str = ""
     started: float | None = None
     ended: float | None = None
+    fraction: float = 0.0  # avancement de l'article, de 0 à 1, jamais en arrière (même si un nouvel essai repart de zéro)
+    live: dict = field(default_factory=dict)  # dernières nouvelles de la réponse du LLM (voir llm_api.ApiTranslator)
+
+    def advance(self, value: float) -> None:
+        self.fraction = max(self.fraction, min(value, 1.0))
+
+    def set_step(self, name: str) -> None:
+        self.step = name
+        self.advance(STEP_START.get(name, 0.0))
+
+    def on_llm(self, info: dict) -> None:
+        """Appelée par ApiTranslator à chaque morceau de réponse reçu : la barre suit la quantité de texte arrivée."""
+        self.live = info
+        self.advance(STEP_START["translate"] + TRANSLATE_SPAN * info.get("fraction", 0.0))
 
     def public(self) -> dict:
+        finished = self.status in ("done", "error", "skipped")
         return {
             "key": self.key,
             "label": self.label,
@@ -314,6 +344,8 @@ class RunItem:
             "draft_url": self.draft_url,
             "error": self.error,
             "seconds": round((self.ended or time.time()) - self.started) if self.started else 0,
+            "fraction": 1.0 if finished else self.fraction,
+            "live": dict(self.live),
         }
 
 
@@ -334,7 +366,9 @@ class SessionRun:
 
     def public(self) -> dict:
         counts = Counter(i.status for i in self.items)
+        items = [i.public() for i in self.items]
         return {
+            "fraction": sum(i["fraction"] for i in items) / max(len(items), 1),
             "id": self.id,
             "mode": self.mode,
             "status": self.status,
@@ -345,7 +379,7 @@ class SessionRun:
             "done": counts["done"],
             "errors": counts["error"],
             "skipped": counts["skipped"],
-            "items": [i.public() for i in self.items],
+            "items": items,
             "logs": list(self.logs)[-600:],
         }
 
@@ -372,12 +406,15 @@ def _run_thread(cfg: dict, run: SessionRun) -> None:
             run.log(f"Début : {item.label}")
 
             def on_step(name: str, item=item) -> None:
-                item.step = name
+                item.set_step(name)
+                if name != "done":
+                    run.log(f"{item.label} : {STEP_LABEL.get(name, name)}")
 
             translator = ApiTranslator(
                 {"gemini": secret("GEMINI_API_KEY"), "gpt": secret("OPENAI_API_KEY")},
                 cfg["llm"].get("api_models", {}),
                 log=run.log,
+                on_progress=item.on_llm,
             )
             try:
                 draft = agent.process(
@@ -445,7 +482,7 @@ def start_run(cfg: dict, mode: str, selected_keys: list[str] | None = None, forc
         raise RuntimeError("Rien à traduire : " + ("ces articles ont déjà un brouillon." if skipped else "aucun article en attente."))
     run = SessionRun(id=time.strftime("%Y%m%d-%H%M%S"), mode=mode, items=items)
     st.session_state.run = run
-    threading.Thread(target=_run_thread, args=(cfg, run), daemon=True, name="streamlit-run").start()
+    spawn(cfg, _run_thread, cfg, run, name="streamlit-run")
     return run
 
 
@@ -823,48 +860,109 @@ def render_running(cfg: dict) -> None:
             st.session_state.page = "articles"
             st.rerun()
         return
-    public = run.public()
-    head = {
-        "running": "Traduction en cours…",
-        "done": "Traduction terminée",
-        "stopped": "Traduction arrêtée",
-        "error": "Traduction interrompue",
-    }[public["status"]]
-    st.subheader(head)
-    st.caption("Essai : rien n'est envoyé à WordPress" if public["mode"] == "apercu" else "Les brouillons sont créés dans WordPress")
-    finished = public["done"] + public["errors"] + public["skipped"]
-    st.progress(finished / max(public["total"], 1), text=f"{finished} sur {public['total']} terminés")
-    if public["status"] == "running":
-        st.button(
-            "Arrêter après cet article" if not public["stop_requested"] else "Arrêt après l'article en cours…",
-            on_click=stop_run,
-            disabled=public["stop_requested"],
+    running = run.status == "running"
+    if running:
+        st.session_state["run_watch"] = run.id
+
+    # Tant que la traduction tourne, cette partie de la page se remet à jour toute seule (sans recharger le reste) ;
+    # quand elle se termine, la page entière est redessinée une fois (boutons « Voir les traductions »…).
+    @st.fragment(run_every=RUN_REFRESH_S if running else None)
+    def live_view() -> None:
+        public = run.public()
+        if public["status"] != "running" and st.session_state.get("run_watch") == run.id:
+            st.session_state.pop("run_watch", None)
+            st.rerun()
+        head = {
+            "running": "Traduction en cours…",
+            "done": "Traduction terminée",
+            "stopped": "Traduction arrêtée",
+            "error": "Traduction interrompue",
+        }[public["status"]]
+        st.subheader(head)
+        st.caption("Essai : rien n'est envoyé à WordPress" if public["mode"] == "apercu" else "Les brouillons sont créés dans WordPress")
+        finished = public["done"] + public["errors"] + public["skipped"]
+        done_fraction = public["fraction"]  # articles terminés = 100 %, article en cours = sa propre avancée
+        st.progress(
+            min(done_fraction, 1.0),
+            text=f"{round(done_fraction * 100)} %  ·  {finished} sur {public['total']} article(s) terminé(s)  ·  "
+                 f"{fmt_seconds(public['seconds'])} écoulées",
         )
-        st.warning("Une traduction est en cours. Vous pouvez suivre son avancement ici.")
-        st.caption("Rafraîchissez la page pour mettre à jour immédiatement, ou attendez le prochain rendu Streamlit.")
-    elif public["status"] in {"done", "stopped"}:
-        c1, c2 = st.columns(2)
-        if c1.button("Voir les traductions", key="running-to-results"):
-            st.session_state.page = "results"
-            st.rerun()
-        if c2.button("Lancer une autre traduction", key="running-to-articles"):
-            st.session_state.page = "articles"
-            st.rerun()
-    if public["status"] == "error" and public["message"]:
-        st.error(public["message"])
-    st.markdown("### Articles")
-    for item in public["items"]:
-        with st.container(border=True):
-            st.write(f"**{item['label']}**")
-            st.caption(item['status'])
-            if item["step"]:
-                st.write(STEP_LABEL.get(item["step"], item["step"]))
-            if item["error"]:
-                st.error(item["error"])
-            if item["draft_url"]:
-                st.markdown(f"[Ouvrir le brouillon dans WordPress]({item['draft_url']})")
-    with st.expander("Journal détaillé (pour les curieux)", expanded=False):
-        st.code("\n".join(public["logs"]) if public["logs"] else "Rien pour l'instant.")
+        if public["status"] == "running":
+            st.button(
+                "Arrêter après cet article" if not public["stop_requested"] else "Arrêt après l'article en cours…",
+                on_click=stop_run,
+                disabled=public["stop_requested"],
+            )
+            st.caption(f"Cette page se met à jour toute seule (toutes les {RUN_REFRESH_S} s).")
+        elif public["status"] in {"done", "stopped"}:
+            c1, c2 = st.columns(2)
+            if c1.button("Voir les traductions", key="running-to-results"):
+                st.session_state.page = "results"
+                st.rerun()
+            if c2.button("Lancer une autre traduction", key="running-to-articles"):
+                st.session_state.page = "articles"
+                st.rerun()
+        if public["status"] == "error" and public["message"]:
+            st.error(public["message"])
+        st.markdown("### Articles")
+        for item in public["items"]:
+            with st.container(border=True):
+                st.write(f"**{item['label']}**")
+                st.caption(f"{STATUS_LABEL.get(item['status'], item['status'])}"
+                           + (f"  ·  {fmt_seconds(item['seconds'])}" if item["seconds"] else ""))
+                if item["status"] == "running":
+                    render_item_progress(item)
+                if item["error"]:
+                    st.error(item["error"])
+                if item["draft_url"]:
+                    st.markdown(f"[Ouvrir le brouillon dans WordPress]({item['draft_url']})")
+        with st.expander("Journal détaillé", expanded=public["status"] == "running"):
+            lines = public["logs"][-80:]
+            st.code("\n".join(lines) if lines else "Rien pour l'instant.", language=None, wrap_lines=True)
+
+    live_view()
+
+
+def fmt_seconds(total: int | float) -> str:
+    total = int(total)
+    return f"{total // 60} min {total % 60:02d} s" if total >= 60 else f"{total} s"
+
+
+def fmt_count(n: int) -> str:
+    return f"{n:,}".replace(",", " ")
+
+
+def render_item_progress(item: dict) -> None:
+    """Avancement détaillé de l'article en cours : étape, barre en %, et ce que le LLM a déjà renvoyé."""
+    live = item["live"]
+    step = item["step"]
+    st.progress(item["fraction"], text=f"{round(item['fraction'] * 100)} %  ·  {STEP_LABEL.get(step, 'Démarrage…')}")
+    if step == "load" or not step:
+        st.caption("Téléchargement de la page et extraction du texte…")
+    elif step == "publish":
+        st.caption("Création du brouillon dans WordPress…")
+    elif step == "translate":
+        engine = ENGINE_LABEL.get(live.get("engine", ""), live.get("engine", ""))
+        who = f"{engine} ({live['model']})" if live.get("model") else engine
+        essai = f", essai {live['attempt']}" if live.get("attempt", 1) > 1 else ""
+        phase = live.get("phase")
+        if not live:
+            st.caption("Préparation de la requête (lecture des règles de la revue)…")
+        elif phase == "retry":
+            st.caption(f"⏳ {who} : quota ou surcharge, nouvel essai dans {live.get('wait', '?')} s.")
+        elif phase == "waiting":
+            st.caption(f"⏳ {who} réfléchit{essai} : aucun texte reçu depuis {fmt_seconds(time.time() - live['since'])}. "
+                       "Un long article peut demander plusieurs minutes avant le premier mot.")
+        else:
+            expected = live.get("expected") or 0
+            share = f" sur environ {fmt_count(expected)} ({round(live.get('fraction', 0) * 100)} %)" if expected else ""
+            st.caption(f"✍️ Réception de la traduction de {who}{essai} : {fmt_count(live.get('chars', 0))} caractères{share}.")
+            if live.get("thought_tokens"):
+                st.caption(f"Réflexion du modèle : {fmt_count(live['thought_tokens'])} jetons.")
+            if live.get("title"):
+                st.write(f"Titre traduit : **{live['title']}**")
+            if live.get("tail"):
+                st.code(live["tail"][-300:], language=None, wrap_lines=True)
 
 
 def render_results(cfg: dict) -> None:
