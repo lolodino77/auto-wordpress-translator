@@ -1,4 +1,5 @@
 """Publication de brouillons sur WordPress.com (forfait gratuit) via l'API OAuth2 publique."""
+import contextvars
 import json
 import threading
 import time
@@ -69,8 +70,25 @@ def authorize(client_id: str, client_secret: str, scope: str | None = None, blog
     print("Token sauvegardé dans", TOKEN_FILE)
 
 
+# Jeton saisi par l'utilisateur dans l'interface en ligne (streamlit_cloud/) : propre à sa session, en mémoire seulement.
+_session_token: contextvars.ContextVar[str | None] = contextvars.ContextVar("wpcom_session_token", default=None)
+
+
+def use_token(token: str | None) -> None:
+    """Jeton à utiliser dans ce fil d'exécution (None : aucun, on revient à wp_token.json)."""
+    _session_token.set(token or None)
+
+
+def check_token(site: str, token: str) -> dict:
+    """Vérifie un jeton auprès de WordPress.com, sans rien enregistrer. Retourne la description du compte."""
+    r = requests.get(f"{API}/rest/v1.1/me", headers={"Authorization": f"Bearer {token}"}, timeout=30)
+    if r.status_code != 200:
+        raise RuntimeError(f"Jeton refusé par WordPress.com : HTTP {r.status_code} {r.text[:300]}")
+    return r.json()
+
+
 def _headers() -> dict:
-    token = json.loads(TOKEN_FILE.read_text(encoding="utf-8"))["access_token"]
+    token = _session_token.get() or json.loads(TOKEN_FILE.read_text(encoding="utf-8"))["access_token"]
     return {"Authorization": f"Bearer {token}"}
 
 

@@ -1,0 +1,10 @@
+# Dépendances de la version Streamlit Community Cloud (streamlit_cloud/streamlit_app.py).
+# Ce fichier, placé à côté du point d'entrée, est prioritaire sur environment.yml et requirements.txt de la racine
+# (qui restent ceux du développement local et des paquets portables). Ni Playwright, ni FastAPI : pas de navigateur
+# sur le serveur, la traduction passe par l'API (llm_api.py).
+streamlit>=1.40
+trafilatura
+requests
+pysocks
+truststore
+pypdf

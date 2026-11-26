@@ -1,0 +1,6 @@
+# Réglages de Streamlit (version en ligne : streamlit_cloud/streamlit_app.py). Doit rester à la racine du dépôt.
+[theme]
+primaryColor = "#2271b1"  # bleu de l'administration WordPress
+
+[server]
+maxUploadSize = 20  # Mo, fichiers .md

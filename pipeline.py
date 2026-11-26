@@ -1,4 +1,7 @@
-"""Chaîne commune à agent.py (publication) et dry_run.py (aperçu) : prompt avec les specs -> LLM -> règles."""
+"""Chaîne commune à agent.py (publication), dry_run.py (aperçu) et streamlit_app.py : prompt avec les specs -> LLM -> règles.
+
+« browser » est tout objet qui a une méthode translate(moteur, prompt) -> texte : llm_browser.Browser (navigateur piloté)
+ou llm_api.ApiTranslator (API, sans navigateur)."""
 import html as htmllib
 import re
 from dataclasses import dataclass, field
@@ -8,7 +11,7 @@ import bible
 import rules
 import templating
 from extract import Article
-from llm_browser import Browser, LLMUnavailable, parse_answer
+from llm_common import LLMUnavailable, parse_answer
 from specs import load_specs
 
 # Ce que le code ne peut pas faire à la place d'un humain : à cocher à chaque article (voir la spec).
@@ -71,7 +74,7 @@ def headings_info(art: Article) -> str:
             "n'en ajoute AUCUN autre.")
 
 
-def translate_article(art: Article, cfg: dict, browser: Browser, categories: list[str] | None = None) -> Result:
+def translate_article(art: Article, cfg: dict, browser, categories: list[str] | None = None) -> Result:
     categories = categories or []
     tpl = templating.load_templates(cfg.get("templates", {}).get("dir", "articles_templates"))  # échoue AVANT d'appeler le LLM
     prompt = make_prompt(art, cfg, categories)

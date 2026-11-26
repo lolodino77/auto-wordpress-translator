@@ -6,6 +6,7 @@ modifier ses propres articles, jamais publier). Identifiants saisis dans le term
 enregistrés dans wp_credentials.json (exclu de Git). Même interface que wp.py : list_categories / create_draft.
 """
 import html as htmllib
+import contextvars
 import json
 import logging
 from pathlib import Path
@@ -28,7 +29,20 @@ def _api(site: str, path: str) -> str:
     return f"{base_url(site)}/wp-json/wp/v2/{path.lstrip('/')}"
 
 
+# Identifiants saisis par l'utilisateur dans l'interface en ligne (streamlit_cloud/) : propres à sa session (un fil
+# d'exécution par session), gardés en mémoire seulement, jamais écrits sur le disque du serveur ni vus d'une autre session.
+_session_auth: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar("wp_session_auth", default=None)
+
+
+def use_credentials(username: str | None, app_password: str | None = None) -> None:
+    """Identifiants à utiliser dans ce fil d'exécution (None : aucun, on revient à wp_credentials.json)."""
+    _session_auth.set((username, app_password) if username and app_password else None)
+
+
 def _auth() -> tuple[str, str]:
+    session = _session_auth.get()
+    if session:
+        return session
     c = json.loads(CRED_FILE.read_text(encoding="utf-8"))
     return c["username"], c["app_password"]
 
@@ -38,14 +52,20 @@ def me(site: str) -> requests.Response:
     return requests.get(_api(site, "users/me"), params={"context": "edit"}, auth=_auth(), timeout=TIMEOUT)
 
 
-def authorize(site: str, username: str, app_password: str) -> dict:
-    """À lancer UNE fois : vérifie les identifiants puis les enregistre. Retourne la description du compte."""
+def check_credentials(site: str, username: str, app_password: str) -> dict:
+    """Vérifie les identifiants auprès du site, sans rien enregistrer. Retourne la description du compte (rôles…)."""
     r = requests.get(_api(site, "users/me"), params={"context": "edit"}, auth=(username, app_password), timeout=TIMEOUT)
     if r.status_code != 200:
         raise RuntimeError(f"Identifiants refusés par {base_url(site)} : HTTP {r.status_code} {r.text[:300]}")
+    return r.json()
+
+
+def authorize(site: str, username: str, app_password: str) -> dict:
+    """À lancer UNE fois : vérifie les identifiants puis les enregistre. Retourne la description du compte."""
+    who = check_credentials(site, username, app_password)
     CRED_FILE.write_text(json.dumps({"site": base_url(site), "username": username, "app_password": app_password}),
                          encoding="utf-8")
-    return r.json()
+    return who
 
 
 def list_categories(site: str) -> list[str]:

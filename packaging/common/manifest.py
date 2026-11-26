@@ -18,7 +18,7 @@ PORTS = range(PORT, PORT + 10)
 # Le programme : remplacé à chaque mise à jour.
 APP_ITEMS = [
     # code de la traduction
-    "agent.py", "bible.py", "extract.py", "inputs.py", "llm_browser.py", "pipeline.py", "rules.py", "specs.py",
+    "agent.py", "bible.py", "extract.py", "inputs.py", "llm_browser.py", "llm_common.py", "pipeline.py", "rules.py", "specs.py",
     "templating.py", "wp.py", "wp_selfhosted.py",
     # réglages et règles de la revue
     "config.toml", "bible_abbreviations.toml", "requirements.txt", "articles_templates", "spec",

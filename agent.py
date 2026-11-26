@@ -16,7 +16,6 @@ from pathlib import Path
 
 import wp
 from inputs import csv_jobs, label, md_jobs
-from llm_browser import Browser
 from pipeline import save_result, slug, translate_article, write_review
 
 logging.basicConfig(
@@ -87,7 +86,7 @@ def reconcile(db, cfg: dict, keys=None) -> dict[str, str]:
     return out
 
 
-def process(key: str, csv_tags: list[str], load, cfg: dict, browser: Browser, categories: list[str],
+def process(key: str, csv_tags: list[str], load, cfg: dict, browser, categories: list[str],
             on_step=None, preview: bool = False) -> str:
     """Pipeline d'un travail (URL du CSV ou fichier .md) : chargement, traduction, règles, brouillon, fiche de relecture.
     on_step(étape) est appelé à chaque étape (pour l'interface). preview=True : tout sauf la création du brouillon."""
@@ -128,6 +127,7 @@ def main():
     args = ap.parse_args()
 
     cfg = tomllib.loads(Path("config.toml").read_text(encoding="utf-8"))
+    from llm_browser import Browser  # ici seulement : Playwright n'est pas nécessaire pour importer agent (Streamlit)
 
     if args.auth:
         import getpass

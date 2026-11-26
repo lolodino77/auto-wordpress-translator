@@ -85,9 +85,9 @@ def _clean_title(title: str, url: str) -> str:
 
 def _render(url: str) -> str | None:
     """Secours : charge la page dans un vrai navigateur (sites en JavaScript ou qui bloquent les robots)."""
-    from playwright.sync_api import sync_playwright
-
     try:
+        from playwright.sync_api import sync_playwright  # absent sur Streamlit Cloud : pas de secours, simplement
+
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=True)
             page = browser.new_page()

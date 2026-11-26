@@ -237,3 +237,6 @@ dist/
 traducteur*.log
 gemini_session.json
 chatgpt_session.json
+
+# Environnement local d essai de la version Streamlit Cloud (streamlit_cloud/README.md)
+.venv-cloud/

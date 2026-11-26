@@ -34,6 +34,12 @@ le dossier. Mise à jour : extraire le nouveau `.zip` au même endroit (les donn
 (un dossier par système, `packaging/windows/`, `packaging/linux/` et `packaging/macos/`) et tests : [packaging/README.md](packaging/README.md).
 Mac : prêt, à essayer sur un vrai Mac (voir `ETAT-DES-LIEUX.md`).
 
+### En ligne : Streamlit Community Cloud
+
+Version web de la même pipeline, sans installation : point d'entrée `streamlit_cloud/streamlit_app.py`. La traduction y
+passe par l'API de Gemini (clé d'API) au lieu d'un navigateur, et les identifiants sont dans les secrets de l'application.
+Déploiement et différences : [streamlit_cloud/README.md](streamlit_cloud/README.md).
+
 ### Développement (ce dépôt)
 
 Prérequis : Anaconda (ou Miniconda) sous Windows, et un navigateur.
@@ -258,7 +264,7 @@ Pour un site WordPress.com, les équivalents sont dans `checks/wpcom/`.
 ## 7. Tests
 
 ```bash
-python -m unittest test_rules test_webapp test_packaging
+python -m unittest test_rules test_webapp test_packaging test_streamlit_cloud
 ```
 
 Environ 160 tests vérifient le code avec un faux réseau : `test_rules` (règles, notes, slug, CSV, fichiers `.md`, module WordPress) et
@@ -291,7 +297,10 @@ réglages). Ils ne contactent jamais WordPress ni les LLM et ne prouvent donc ri
 | `extract.py` | lecture d'une page web ou d'un `.md`, notes de bas de page, nettoyage |
 | `specs.py` | lecture des PDF de `spec/` |
 | `pipeline.py` | prompt, traduction avec garde-fou, fiche de relecture |
-| `llm_browser.py` | pilotage de Gemini / ChatGPT (Playwright) et lecture de la réponse |
+| `llm_browser.py` | pilotage de Gemini / ChatGPT (Playwright) |
+| `llm_api.py` | traduction par l'API de Gemini / OpenAI, sans navigateur (version en ligne) |
+| `llm_common.py` | erreurs communes et lecture de la réponse du LLM |
+| `streamlit_cloud/` | version en ligne (Streamlit Community Cloud) : `streamlit_app.py`, dépendances, modèle des secrets |
 | `rules.py` | règles éditoriales et slug |
 | `templating.py` | mise en forme finale d'après les modèles de `articles_templates/` (introduction, barre, corps, barre, légende) |
 | `articles_templates/` | articles déjà publiés servant de modèles (HTML copié de l'éditeur de code de WordPress) |
