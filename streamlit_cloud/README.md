@@ -8,7 +8,7 @@ traduction, règles éditoriales de la revue, création d'un **brouillon** WordP
 | | Version locale (`python -m webapp`) | Version en ligne (Streamlit Cloud) |
 |---|---|---|
 | Traduction | Gemini / ChatGPT dans un navigateur connecté à un compte | **API** de Gemini (clé `GEMINI_API_KEY`), OpenAI en secours (`OPENAI_API_KEY`) : `llm_api.py` |
-| Identifiants WordPress | `wp_credentials.json` / `wp_token.json`, saisis une fois dans Réglages | **saisis par chaque personne dans la page** (son compte, son mot de passe d'application ou son jeton) ; gardés dans sa session seulement, jamais écrits sur le serveur |
+| Identifiants WordPress | `wp_credentials.json` / `wp_token.json`, saisis une fois dans Réglages | **saisis par chaque personne dans la page** (nom d'utilisateur WordPress + mot de passe d'application) ; gardés dans sa session seulement, jamais écrits sur le serveur |
 | Liste des articles, état | `input/articles.csv`, base `state-<site>.db` | saisie dans la page ; rien n'est conservé après un redémarrage (résultats à télécharger) |
 | Accès | cet ordinateur seulement | toute personne qui a l'adresse : **mettre `APP_PASSWORD`** |
 
@@ -27,7 +27,7 @@ telle page donne une erreur ; la copier dans un fichier `.md` et le déposer dan
    **`streamlit_cloud/streamlit_app.py`**.
 3. **Advanced settings** : Python 3.12 ; dans **Secrets**, coller le contenu de
    [`secrets.toml.example`](secrets.toml.example) rempli (au minimum `APP_PASSWORD` et `GEMINI_API_KEY`).
-   Les identifiants WordPress ne vont pas dans les secrets : chaque personne se connecte dans la page.
+   Les identifiants WordPress ne vont pas dans les secrets : chaque personne se connecte dans la page avec son nom d'utilisateur WordPress et son mot de passe d'application.
 4. **Deploy**. Les secrets se modifient ensuite dans *App settings > Secrets* (l'application redémarre).
 
 Les dépendances viennent de [`requirements.txt`](requirements.txt) **de ce dossier** : placé à côté du point d'entrée,

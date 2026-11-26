@@ -201,52 +201,25 @@ def ensure_llm_keys() -> None:
 
 def connect_form(cfg: dict) -> None:
     site = cfg["wordpress"]["site"]
-    if cfg["wordpress"]["mode"] == "selfhosted":
-        st.subheader(f"Connexion à {site}")
-        st.caption("Compte WordPress de la personne qui traduit, avec un mot de passe d'application. Il n'est pas enregistré sur le serveur.")
-        with st.form("wp_login"):
-            user = st.text_input("Nom d'utilisateur WordPress")
-            pwd = st.text_input("Mot de passe d'application", type="password")
-            submitted = st.form_submit_button("Se connecter", type="primary")
-        if submitted:
-            if not (user.strip() and pwd.strip()):
-                st.error("Renseignez le nom d'utilisateur et le mot de passe d'application.")
-            else:
-                try:
-                    who = wp_selfhosted.check_credentials(site, user.strip(), pwd.strip())
-                    st.session_state.wp_creds = (user.strip(), pwd.strip())
-                    st.session_state.wp_account = account_summary_selfhosted(who)
-                    st.rerun()
-                except Exception as e:
-                    st.error(str(e))
-    else:
-        st.subheader(f"Connexion à WordPress.com ({site})")
-        st.caption("Jeton d'accès de la personne qui traduit. Il n'est pas enregistré sur le serveur.")
-        with st.form("wp_login"):
-            token = st.text_input("Jeton d'accès", type="password")
-            submitted = st.form_submit_button("Se connecter", type="primary")
-        if submitted:
-            if not token.strip():
-                st.error("Renseignez le jeton d'accès.")
-            else:
-                try:
-                    who = wp.check_token(site, token.strip())
-                    st.session_state.wp_creds = (None, token.strip())
-                    st.session_state.wp_account = {
-                        "mode": "wpcom",
-                        "configured": True,
-                        "connected": True,
-                        "name": who.get("display_name") or who.get("username", "?"),
-                        "username": who.get("username"),
-                        "roles": [],
-                        "can_create": True,
-                        "can_publish": False,
-                        "can_edit_others": False,
-                        "can_delete_others": False,
-                    }
-                    st.rerun()
-                except Exception as e:
-                    st.error(str(e))
+    st.subheader(f"Connexion à {site}")
+    st.caption("Compte WordPress de la personne qui traduit. Il n'est pas enregistré sur le serveur.")
+    with st.form("wp_login"):
+        user = st.text_input("Nom d'utilisateur WordPress")
+        pwd = st.text_input("Mot de passe d'application", type="password")
+        submitted = st.form_submit_button("Se connecter", type="primary")
+    if submitted:
+        if not (user.strip() and pwd.strip()):
+            st.error("Renseignez le nom d'utilisateur et le mot de passe d'application.")
+        elif cfg["wordpress"]["mode"] == "selfhosted":
+            try:
+                who = wp_selfhosted.check_credentials(site, user.strip(), pwd.strip())
+                st.session_state.wp_creds = (user.strip(), pwd.strip())
+                st.session_state.wp_account = account_summary_selfhosted(who)
+                st.rerun()
+            except Exception as e:
+                st.error(str(e))
+        else:
+            st.error("Le mode WordPress.com n'accepte pas un nom d'utilisateur + mot de passe d'application dans cette version. Passez le site en mode auto-hébergé si c'est bien ce type de connexion attendu.")
 
 
 def statuses(cfg: dict) -> dict[str, tuple[str, str]]:
@@ -982,7 +955,7 @@ def render_settings(cfg: dict) -> None:
     st.write(
         f"Le programme se connecte à {cfg['wordpress']['site']} avec un compte dédié et un mot de passe d'application. Conseillé : un compte **Contributeur**, qui peut créer des brouillons mais jamais publier."
         if cfg["wordpress"]["mode"] == "selfhosted"
-        else "Pour un site WordPress.com, utilisez le jeton d'accès de la personne qui traduit."
+        else "Dans cette interface Streamlit, la connexion demandée reste un nom d'utilisateur WordPress et un mot de passe d'application."
     )
     if account.get("connected"):
         roles = ", ".join(ROLE_LABEL.get(r, r) for r in account.get("roles", []))
