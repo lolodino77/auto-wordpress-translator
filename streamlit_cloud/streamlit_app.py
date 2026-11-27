@@ -29,6 +29,14 @@ import agent  # noqa: E402
 import wp  # noqa: E402
 import wp_selfhosted  # noqa: E402
 from inputs import csv_jobs, label, md_jobs  # noqa: E402
+import importlib  # noqa: E402
+import inspect  # noqa: E402
+import llm_api  # noqa: E402
+
+# Après une mise à jour du code, le serveur recharge ce fichier mais peut garder en mémoire l'ancien llm_api : le
+# programme plante alors (« unexpected keyword argument »). On recharge le module dans ce cas.
+if "on_progress" not in inspect.signature(llm_api.ApiTranslator.__init__).parameters:
+    importlib.reload(llm_api)
 from llm_api import ApiTranslator  # noqa: E402
 from webapp.store import Store, StoreError  # noqa: E402
 
@@ -582,7 +590,19 @@ def render_sidebar(page: str) -> str:
     if st.session_state.get("wp_account") and st.sidebar.button("Se déconnecter de WordPress", use_container_width=True):
         disconnect()
         st.rerun()
+    st.sidebar.caption(f"Version du code : {code_version()}")
     return st.session_state.get("page", page)
+
+
+def code_version() -> str:
+    """Commit Git exécuté par le serveur (ou « inconnue ») : permet de vérifier qu'une mise à jour est bien en ligne."""
+    import subprocess
+
+    try:
+        out = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() or "inconnue"
+    except Exception:
+        return "inconnue"
 
 
 def render_dashboard(cfg: dict) -> None:
