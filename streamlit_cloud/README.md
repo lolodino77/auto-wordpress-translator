@@ -14,8 +14,11 @@ traduction, règles éditoriales de la revue, création d'un **brouillon** WordP
 
 Pourquoi l'API : sur le serveur, il n'y a ni Chrome ni écran, et Google refuse la connexion à un compte dans un
 navigateur piloté. La clé d'API Gemini se crée gratuitement sur https://aistudio.google.com/apikey (le niveau gratuit
-a des quotas ; un article long peut demander un compte payant). Le modèle se règle avec `GEMINI_MODEL` (défaut :
-`gemini-pro-latest`) ou `[llm] api_models` dans `config.toml`.
+a des quotas ; un article long peut demander un compte payant). Les modèles sont essayés **dans l'ordre** : quand l'un
+n'a plus de quota (erreur 429), le suivant prend le relais tout de suite. Par défaut : `gemini-3.8-flash`,
+`gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-flash-latest`, des modèles Flash à niveau gratuit (les modèles « Pro »
+n'ont pas de quota gratuit). Cette liste se change avec `GEMINI_MODEL` (noms séparés par des virgules) ou `[llm] api_models`
+dans `config.toml`.
 
 Le repli « navigateur » de l'extraction (pages en JavaScript ou qui bloquent les robots) n'existe pas en ligne : une
 telle page donne une erreur ; la copier dans un fichier `.md` et le déposer dans la page.

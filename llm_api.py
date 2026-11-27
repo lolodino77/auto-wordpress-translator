@@ -17,8 +17,14 @@ import requests
 
 from llm_common import END_MARK, LLMRefused, LLMUnavailable
 
-# Modèles par défaut, remplaçables dans config.toml ([llm] api_models) ou dans les secrets Streamlit.
-DEFAULT_MODELS = {"gemini": "gemini-pro-latest", "gpt": "gpt-5"}
+# Modèles essayés dans l'ordre : si l'un n'a plus de quota (429), n'existe pas pour cette clé (404) ou est en panne (5xx),
+# on passe au suivant. Par défaut, des modèles Flash qui ont un niveau GRATUIT d'après la page des tarifs de Google AI Studio
+# (les modèles « Pro » et « Gemini 4 Carbon / Argon / Neon » n'en ont pas : quota nul, donc erreur 429 sur un compte gratuit).
+# Remplaçables dans config.toml ([llm] api_models) ou dans les secrets Streamlit (GEMINI_MODEL, séparés par des virgules).
+DEFAULT_MODELS = {
+    "gemini": ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-flash-latest"],
+    "gpt": ["gpt-5"],
+}
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse"
 OPENAI_URL = "https://api.openai.com/v1/chat/completions"
 RETRY_WAIT_S = (20, 60)  # attentes avant les nouveaux essais après un quota dépassé (429) ou une panne passagère (5xx)
@@ -40,6 +46,29 @@ _REFUSAL = re.compile(
 )
 _TITLE = re.compile(r"TITRE\s*:[ \t]*([^\n]+)\n")
 _TRUNCATED = {"MAX_TOKENS", "length"}
+# Refus propres à un modèle (quota, introuvable, interdit, panne) : on essaie le modèle suivant. Tout autre refus (clé
+# invalide, requête incorrecte…) vaut pour tous les modèles : on s'arrête.
+SKIPPABLE = {403, 404, 429}
+# Un modèle refusé est évité un moment (partagé par toutes les sessions : même clé d'API, mêmes quotas).
+COOLDOWN_S = {429: 300, 403: 3600, 404: 3600}
+_cooldown: dict[tuple[str, str], float] = {}
+
+
+def as_models(value) -> list[str]:
+    """« a, b » ou ["a", "b"] -> ["a", "b"]."""
+    items = value.split(",") if isinstance(value, str) else (value or [])
+    return [str(m).strip() for m in items if str(m).strip()]
+
+
+def _short(body: str) -> str:
+    """Début du message d'erreur d'une réponse de l'API (une ligne)."""
+    try:
+        data = json.loads(body)
+        err = data.get("error") if isinstance(data, dict) else None
+        msg = err.get("message", "") if isinstance(err, dict) else body
+    except ValueError:
+        msg = body
+    return " ".join(str(msg).split())[:110]
 
 
 def unfence(text: str) -> str:
@@ -56,7 +85,9 @@ class ApiTranslator:
     def __init__(self, keys: dict[str, str], models: dict[str, str] | None = None, log=None, timeout_s: int = 600,
                  on_progress=None):
         self.keys = {k: v for k, v in keys.items() if v}
-        self.models = {**DEFAULT_MODELS, **(models or {})}
+        self.models = {k: as_models(v) or list(DEFAULT_MODELS.get(k, []))
+                       for k, v in {**DEFAULT_MODELS, **(models or {})}.items()}
+        self._note = ""  # dernier changement de modèle, montré par l'interface (« X : quota dépassé → essai avec Y »)
         self.timeout_s = timeout_s
         self.on_progress = on_progress  # fonction(info: dict) appelée pendant la réception ; peut être posée après coup
         self._log = log or (lambda msg: None)
@@ -91,13 +122,14 @@ class ApiTranslator:
         if not self.keys.get(engine):
             name = "GEMINI_API_KEY" if engine == "gemini" else "OPENAI_API_KEY"
             raise LLMUnavailable(f"{engine}: clé d'API absente ({name} dans les secrets)")
-        model = self.models[engine]
+        models = self.models[engine]
         self._attempts[engine] = self._attempts.get(engine, 0) + 1
+        self._note = ""
         t0 = time.time()
-        self._log(f"[{engine}] API, modèle {model} ; requête de {len(prompt)} caractères ({len(prompt.split())} mots).")
-        self._progress(engine=engine, model=model, attempt=self._attempts[engine], phase="waiting", since=t0,
-                       chars=0, expected=self._expected_chars, fraction=0.0, title="", tail="", thought_tokens=0)
-        raw = self._call(engine, model, prompt, t0)
+        self._log(f"[{engine}] API, modèle(s) : {', '.join(models)} ; requête de {len(prompt)} caractères "
+                  f"({len(prompt.split())} mots).")
+        self._waiting(engine, models[0])
+        raw = self._call(engine, prompt, t0)
         self._log(f"[{engine}] réponse reçue : {len(raw)} caractères en {time.time() - t0:.0f} s.")
         if not re.search(r"TITRE\s*:", raw) and _REFUSAL.search(raw):
             raise LLMRefused(f"{engine}: le LLM a répondu sans traduire : « {' '.join(raw.split())[:200]} »")
@@ -105,28 +137,55 @@ class ApiTranslator:
             self._log(f"[{engine}] marque de fin {END_MARK} absente : la réponse est peut-être tronquée.")
         return unfence(raw)
 
-    def _call(self, engine: str, model: str, prompt: str, t0: float) -> str:
-        for attempt in range(len(RETRY_WAIT_S) + 1):
-            try:
-                r = self._post(engine, model, prompt)
-            except requests.RequestException as e:
-                raise LLMUnavailable(f"{engine}: API injoignable ({e.__class__.__name__}: {str(e)[:200]})") from e
-            if r.status_code == 200:
-                return self._read_stream(engine, model, r, t0)
-            body = r.text
-            r.close()
-            transient = r.status_code == 429 or r.status_code >= 500
-            if transient and attempt < len(RETRY_WAIT_S):
-                wait = RETRY_WAIT_S[attempt]
-                self._log(f"[{engine}] HTTP {r.status_code} (quota ou surcharge) : nouvel essai dans {wait} s.")
-                self._progress(engine=engine, model=model, attempt=self._attempts[engine], phase="retry", since=time.time(),
-                               wait=wait, chars=0, expected=self._expected_chars, fraction=0.0, title="", tail="",
-                               thought_tokens=0)
-                time.sleep(wait)
-                continue
-            what = "quota dépassé" if r.status_code == 429 else f"HTTP {r.status_code}"
-            raise LLMUnavailable(f"{engine}: API, {what} : {body[:300]}")
-        raise AssertionError("inatteignable")
+    def _waiting(self, engine: str, model: str, phase: str = "waiting", **extra) -> None:
+        self._progress(engine=engine, model=model, attempt=self._attempts[engine], phase=phase, since=time.time(),
+                       chars=0, expected=self._expected_chars, fraction=0.0, title="", tail="", thought_tokens=0,
+                       note=self._note, **extra)
+
+    def _call(self, engine: str, prompt: str, t0: float) -> str:
+        """Essaie les modèles dans l'ordre jusqu'à une réponse. Quota dépassé, modèle introuvable ou en panne : modèle
+        suivant, tout de suite. Si TOUS sont refusés pour quota ou panne, attente puis nouveau tour (RETRY_WAIT_S)."""
+        models = self.models[engine]
+        reasons: dict[str, str] = {}
+        for rnd in range(len(RETRY_WAIT_S) + 1):
+            now = time.time()
+            order = [m for m in models if _cooldown.get((engine, m), 0) <= now] or list(models)
+            transient = False
+            for i, model in enumerate(order):
+                if i or rnd:
+                    self._waiting(engine, model)
+                try:
+                    r = self._post(engine, model, prompt)
+                except requests.RequestException as e:
+                    raise LLMUnavailable(f"{engine}: API injoignable ({e.__class__.__name__}: {str(e)[:200]})") from e
+                if r.status_code == 200:
+                    if reasons:
+                        self._log(f"[{engine}] modèle utilisé : {model}.")
+                    return self._read_stream(engine, model, r, t0)
+                body = r.text
+                r.close()
+                if r.status_code not in SKIPPABLE and r.status_code < 500:
+                    raise LLMUnavailable(f"{engine}: API, HTTP {r.status_code} ({model}) : {body[:300]}")
+                what = ("quota dépassé" if r.status_code == 429 else "modèle introuvable" if r.status_code == 404
+                        else f"HTTP {r.status_code}")
+                reasons[model] = f"{what} ({_short(body)})"
+                if r.status_code in COOLDOWN_S:
+                    _cooldown[(engine, model)] = time.time() + COOLDOWN_S[r.status_code]
+                transient = transient or r.status_code == 429 or r.status_code >= 500
+                following = order[i + 1] if i + 1 < len(order) else None
+                self._note = f"{model} : {what}" + (f" → essai avec {following}" if following else "")
+                self._log(f"[{engine}] {self._note}.")
+            if not transient or rnd == len(RETRY_WAIT_S):
+                break
+            wait = RETRY_WAIT_S[rnd]
+            self._log(f"[{engine}] aucun modèle disponible pour l'instant : nouvel essai dans {wait} s.")
+            self._waiting(engine, order[0], phase="retry", wait=wait)
+            time.sleep(wait)
+        detail = " ; ".join(f"{m} : {w}" for m, w in reasons.items())
+        hint = (" Les quotas gratuits se renouvellent chaque jour (minuit, heure du Pacifique) : vérifiez la clé et ses "
+                "quotas sur https://aistudio.google.com/rate-limit."
+                if reasons and all(w.startswith("quota") for w in reasons.values()) else "")
+        raise LLMUnavailable(f"{engine}: aucun modèle utilisable — {detail}.{hint}")
 
     def _post(self, engine: str, model: str, prompt: str) -> requests.Response:
         timeout = (CONNECT_TIMEOUT_S, self.timeout_s)  # le 2e délai vaut entre deux morceaux de réponse
@@ -158,7 +217,7 @@ class ApiTranslator:
             self._progress(engine=engine, model=model, attempt=attempt, phase=phase, since=t0, first_at=first_at,
                            chars=chars, expected=self._expected_chars, fraction=1.0 if phase == "done" else fraction,
                            title=title.group(1).strip() if title else "", tail=text[-TAIL_CHARS:],
-                           thought_tokens=thought_tokens)
+                           thought_tokens=thought_tokens, note=self._note)
 
         try:
             for line in r.iter_lines():

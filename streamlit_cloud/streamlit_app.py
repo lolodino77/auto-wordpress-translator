@@ -957,6 +957,8 @@ def render_item_progress(item: dict) -> None:
     live = item["live"]
     step = item["step"]
     st.progress(item["fraction"], text=f"{round(item['fraction'] * 100)} %  ·  {STEP_LABEL.get(step, 'Démarrage…')}")
+    if step == "translate" and live.get("note"):
+        st.caption(f"ℹ️ Changement de modèle : {live['note']}")
     if step == "load" or not step:
         st.caption("Téléchargement de la page et extraction du texte…")
     elif step == "publish":

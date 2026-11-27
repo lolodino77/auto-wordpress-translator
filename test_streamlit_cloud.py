@@ -73,12 +73,15 @@ class Unfence(unittest.TestCase):
 
 
 class ApiTranslator(unittest.TestCase):
+    def setUp(self):
+        llm_api._cooldown.clear()  # la mémoire des modèles refusés est partagée : chaque test repart de zéro
+
     def test_gemini_answer_without_thoughts_and_fences(self):
         t = llm_api.ApiTranslator({"gemini": "k"})
         with mock.patch.object(llm_api.requests, "post", return_value=gemini_stream(f"```html\n{ANSWER}\n```")) as post:
             self.assertEqual(t.translate("gemini", "prompt"), ANSWER)
         self.assertEqual(post.call_args.kwargs["headers"], {"x-goog-api-key": "k"})
-        self.assertIn("gemini-pro-latest", post.call_args.args[0])
+        self.assertIn(llm_api.DEFAULT_MODELS["gemini"][0], post.call_args.args[0])
         self.assertIn("streamGenerateContent", post.call_args.args[0])
         self.assertTrue(post.call_args.kwargs["stream"])
 
@@ -105,8 +108,8 @@ class ApiTranslator(unittest.TestCase):
             llm_api.ApiTranslator({"gemini": ""}).translate("gemini", "prompt")
         self.assertIn("GEMINI_API_KEY", str(e.exception))
 
-    def test_quota_is_retried_then_gives_up(self):
-        t = llm_api.ApiTranslator({"gemini": "k"})
+    def test_quota_is_retried_then_gives_up_with_a_single_model(self):
+        t = llm_api.ApiTranslator({"gemini": "k"}, {"gemini": "m1"})
         with mock.patch.object(llm_api.requests, "post", return_value=error(429, "quota")) as post, \
                 mock.patch.object(llm_api.time, "sleep") as sleep:
             with self.assertRaises(LLMUnavailable) as e:
@@ -115,11 +118,72 @@ class ApiTranslator(unittest.TestCase):
         self.assertEqual(sleep.call_count, 2)
         self.assertIn("quota", str(e.exception))
 
-    def test_transient_error_then_success(self):
-        t = llm_api.ApiTranslator({"gemini": "k"})
-        with mock.patch.object(llm_api.requests, "post", side_effect=[error(503), gemini_stream(ANSWER)]), \
-                mock.patch.object(llm_api.time, "sleep"):
+    def test_transient_error_moves_to_the_next_model_without_waiting(self):
+        t = llm_api.ApiTranslator({"gemini": "k"}, {"gemini": "m1,m2"})
+        with mock.patch.object(llm_api.requests, "post", side_effect=[error(503), gemini_stream(ANSWER)]) as post, \
+                mock.patch.object(llm_api.time, "sleep") as sleep:
             self.assertEqual(t.translate("gemini", "prompt"), ANSWER)
+        self.assertIn("m2", post.call_args.args[0])
+        sleep.assert_not_called()
+
+    # --- repli entre modèles (compte gratuit : le modèle Pro n'a aucun quota) ---------------------------------------
+    def test_the_default_models_are_free_tier_flash_models_not_pro(self):
+        models = llm_api.DEFAULT_MODELS["gemini"]
+        self.assertGreaterEqual(len(models), 3)
+        self.assertFalse(any("pro" in m for m in models))
+
+    def test_quota_on_the_first_model_falls_back_to_the_next_one(self):
+        t = llm_api.ApiTranslator({"gemini": "k"}, {"gemini": ["m1", "m2", "m3"]}, log=(logs := []).append,
+                                  on_progress=(infos := []).append)
+        quota = error(429, json.dumps({"error": {"code": 429, "message": "You exceeded your current quota"}}))
+        with mock.patch.object(llm_api.requests, "post", side_effect=[quota, quota, gemini_stream(ANSWER)]) as post, \
+                mock.patch.object(llm_api.time, "sleep") as sleep:
+            self.assertEqual(t.translate("gemini", "prompt"), ANSWER)
+        urls = [c.args[0] for c in post.call_args_list]
+        self.assertTrue("m1" in urls[0] and "m2" in urls[1] and "m3" in urls[2])
+        sleep.assert_not_called()  # on change de modèle tout de suite, sans attendre
+        self.assertIn("m3", "\n".join(logs))
+        self.assertTrue(any("m2" in i.get("note", "") and "m1" in i.get("note", "") for i in infos))
+        self.assertEqual(infos[-1]["model"], "m3")
+
+    def test_a_refused_model_is_skipped_for_the_next_articles(self):
+        t = llm_api.ApiTranslator({"gemini": "k"}, {"gemini": "m1,m2"})
+        with mock.patch.object(llm_api.requests, "post", side_effect=[error(429, "quota"), gemini_stream(ANSWER)]):
+            t.translate("gemini", "prompt")
+        # autre article, autre traducteur : m1 est encore « en pause », on commence directement par m2
+        t2 = llm_api.ApiTranslator({"gemini": "k"}, {"gemini": "m1,m2"})
+        with mock.patch.object(llm_api.requests, "post", return_value=gemini_stream(ANSWER)) as post:
+            t2.translate("gemini", "prompt")
+        self.assertEqual(post.call_count, 1)
+        self.assertIn("m2", post.call_args.args[0])
+
+    def test_unknown_model_is_skipped(self):
+        t = llm_api.ApiTranslator({"gemini": "k"}, {"gemini": "inconnu,m2"})
+        with mock.patch.object(llm_api.requests, "post", side_effect=[error(404, "not found"), gemini_stream(ANSWER)]):
+            self.assertEqual(t.translate("gemini", "prompt"), ANSWER)
+
+    def test_bad_key_stops_at_once_without_trying_the_other_models(self):
+        t = llm_api.ApiTranslator({"gemini": "k"}, {"gemini": "m1,m2,m3"})
+        with mock.patch.object(llm_api.requests, "post", return_value=error(400, "API key not valid")) as post:
+            with self.assertRaises(LLMUnavailable):
+                t.translate("gemini", "prompt")
+        self.assertEqual(post.call_count, 1)
+
+    def test_when_every_model_is_out_of_quota_the_error_names_them_all(self):
+        t = llm_api.ApiTranslator({"gemini": "k"}, {"gemini": "m1,m2"})
+        with mock.patch.object(llm_api.requests, "post", return_value=error(429, "quota")), \
+                mock.patch.object(llm_api.time, "sleep"):
+            with self.assertRaises(LLMUnavailable) as e:
+                t.translate("gemini", "prompt")
+        msg = str(e.exception)
+        self.assertIn("m1 : quota dépassé", msg)
+        self.assertIn("m2 : quota dépassé", msg)
+        self.assertIn("aistudio.google.com/rate-limit", msg)
+
+    def test_models_can_be_given_as_a_comma_separated_string_or_a_list(self):
+        self.assertEqual(llm_api.as_models(" a, b ,,c "), ["a", "b", "c"])
+        self.assertEqual(llm_api.as_models(["a", " b "]), ["a", "b"])
+        self.assertEqual(llm_api.ApiTranslator({}, {"gemini": ""}).models["gemini"], llm_api.DEFAULT_MODELS["gemini"])
 
     def test_bad_key_is_not_retried(self):
         t = llm_api.ApiTranslator({"gemini": "k"})
@@ -200,7 +264,7 @@ class ApiTranslator(unittest.TestCase):
             with mock.patch.object(llm_api.requests, "post", return_value=gemini_stream(ANSWER)):
                 t.translate("gemini", "prompt")
         self.assertEqual({i["attempt"] for i in infos}, {1, 2})
-        self.assertEqual(infos[0]["model"], "gemini-pro-latest")
+        self.assertEqual(infos[0]["model"], llm_api.DEFAULT_MODELS["gemini"][0])
 
     def test_thinking_tokens_are_reported(self):
         infos = []
