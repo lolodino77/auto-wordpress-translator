@@ -25,20 +25,44 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 
+import importlib  # noqa: E402
+import types  # noqa: E402
+
+# Modules du programme, dépendances d'abord. Après une mise à jour du code, le serveur recharge CE fichier mais peut garder
+# en mémoire d'anciennes versions des autres (erreurs « unexpected keyword argument », anciens modèles, ancien journal…).
+# Au premier passage de ce processus, puis dès qu'un de ces fichiers change, on les recharge tous.
+LOCAL_MODULES = ("llm_common", "llm_api", "extract", "inputs", "specs", "bible", "rules", "templating", "pipeline",
+                 "wp", "wp_selfhosted", "agent", "webapp.store")
+
+
+def _module_mtimes() -> dict[str, int]:
+    return {n: os.stat(m.__file__).st_mtime_ns for n in LOCAL_MODULES
+            if (m := sys.modules.get(n)) is not None and getattr(m, "__file__", None)}
+
+
+def reload_stale_modules() -> None:
+    registry = sys.modules.setdefault("_traducteur_registry", types.ModuleType("_traducteur_registry"))
+    known = getattr(registry, "mtimes", None)  # None : premier passage de ce processus
+    current = _module_mtimes()  # seulement les modules déjà chargés : un processus tout neuf n'en a aucun
+    if any(known is None or known.get(n) != t for n, t in current.items()):
+        for name in LOCAL_MODULES:
+            if name in current:
+                importlib.reload(sys.modules[name])
+
+
+def record_module_mtimes() -> None:
+    sys.modules["_traducteur_registry"].mtimes = _module_mtimes()
+
+
+reload_stale_modules()
 import agent  # noqa: E402
 import wp  # noqa: E402
 import wp_selfhosted  # noqa: E402
 from inputs import csv_jobs, label, md_jobs  # noqa: E402
-import importlib  # noqa: E402
-import inspect  # noqa: E402
-import llm_api  # noqa: E402
-
-# Après une mise à jour du code, le serveur recharge ce fichier mais peut garder en mémoire l'ancien llm_api : le
-# programme plante alors (« unexpected keyword argument »). On recharge le module dans ce cas.
-if "on_progress" not in inspect.signature(llm_api.ApiTranslator.__init__).parameters:
-    importlib.reload(llm_api)
 from llm_api import ApiTranslator  # noqa: E402
 from webapp.store import Store, StoreError  # noqa: E402
+
+record_module_mtimes()
 
 POST_ID = re.compile(r"[?&](?:post|p)=(\d+)")
 GONE = {"trash", "missing"}
